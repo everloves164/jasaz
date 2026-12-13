@@ -6,6 +6,11 @@ on:
       - main
   workflow_dispatch:
 
+env:
+  PROJECT_NAME: jasaz
+  TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+  TELEGRAM_SECRET_TOKEN: ${{ secrets.TELEGRAM_SECRET_TOKEN }}
+
 jobs:
   deploy:
     runs-on: ubuntu-latest
@@ -29,18 +34,17 @@ jobs:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
         run: |
-          wrangler pages project create jasaz --production-branch=main || true
+          wrangler pages project create "$PROJECT_NAME" --production-branch=main || true
 
-      - name: Sync Secrets to Cloudflare Pages
+      - name: Sync Telegram Secrets to Cloudflare Pages
+        if: env.TELEGRAM_BOT_TOKEN != ''
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
-          TELEGRAM_SECRET_TOKEN: ${{ secrets.TELEGRAM_SECRET_TOKEN }}
         run: |
           echo "Syncing Secrets..."
-          echo "$TELEGRAM_BOT_TOKEN" | wrangler pages secret put BOT_TOKEN --project-name=jasaz
-          echo "$TELEGRAM_SECRET_TOKEN" | wrangler pages secret put BOT_SECRET --project-name=jasaz
+          echo "$TELEGRAM_BOT_TOKEN" | wrangler pages secret put BOT_TOKEN --project-name="$PROJECT_NAME"
+          echo "$TELEGRAM_SECRET_TOKEN" | wrangler pages secret put BOT_SECRET --project-name="$PROJECT_NAME"
 
       - name: Deploy to Cloudflare Pages
         id: pages_deploy
@@ -48,47 +52,30 @@ jobs:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
         run: |
-          OUTPUT=$(wrangler pages deploy public --project-name=jasaz --commit-dirty=true)
+          OUTPUT=$(wrangler pages deploy public --project-name="$PROJECT_NAME" --commit-dirty=true)
           echo "$OUTPUT"
 
-          # ۱. استخراج دامین اصلی ثابت پروژه (jasaz.pages.dev)
-          # اگر پروژه نام دیگری داشته باشد نیز به درستی هندل می‌شود
-          PROJECT_NAME="jasaz"
           CANONICAL_URL="https://${PROJECT_NAME}.pages.dev"
-
           echo "Canonical URL: $CANONICAL_URL"
           echo "pages_url=$CANONICAL_URL" >> $GITHUB_OUTPUT
 
       - name: Auto-Register Telegram Webhook
+        if: env.TELEGRAM_BOT_TOKEN != ''
         env:
-          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
-          TELEGRAM_SECRET_TOKEN: ${{ secrets.TELEGRAM_SECRET_TOKEN }}
           PAGES_URL: ${{ steps.pages_deploy.outputs.pages_url }}
         run: |
-          # ۱. اعتبارسنجی اولیه وجود سکرت
-          if [ -z "${TELEGRAM_BOT_TOKEN}" ]; then
-            echo "❌ ERROR: TELEGRAM_BOT_TOKEN secret is empty or not set in GitHub Repository Secrets!"
-            exit 1
-          fi
-
-          # ۲. پاکسازی و حذف کلمه اضافی 'bot' در صورتی که اشتباها وارد شده باشد
           CLEAN_TOKEN=$(echo -n "${TELEGRAM_BOT_TOKEN}" | tr -d '[:space:]' | sed -e 's/^bot//')
           CLEAN_SECRET=$(echo -n "${TELEGRAM_SECRET_TOKEN}" | tr -d '[:space:]')
-          
-          # بررسی فرمت استاندارد توکن تلگرام (مثال: 123456789:ABCdefGhI...)
-          echo "Token format check: Length is ${#CLEAN_TOKEN} characters."
 
-          # ۳. تست سلامت توکن با متد getMe
-          echo "Testing Bot Token with getMe..."
+          echo "Token length: ${#CLEAN_TOKEN} chars"
           ME_RESPONSE=$(curl -s "https://api.telegram.org/bot${CLEAN_TOKEN}/getMe")
           echo "getMe Response: $ME_RESPONSE"
 
           if ! echo "$ME_RESPONSE" | grep -q '"ok":true'; then
-            echo "❌ The provided TELEGRAM_BOT_TOKEN is invalid or revoked by BotFather!"
+            echo "❌ TELEGRAM_BOT_TOKEN invalid or revoked."
             exit 1
           fi
 
-          # ۴. ثبت وب‌هوک
           WEBHOOK_URL="${PAGES_URL}/api/telegram-bot"
           echo "Registering Webhook on: $WEBHOOK_URL"
 
@@ -103,8 +90,14 @@ jobs:
           echo "setWebhook Response: $RESPONSE"
 
           if echo "$RESPONSE" | grep -q '"ok":true'; then
-            echo "✅ Telegram Webhook registered successfully!"
+            echo "✅ Telegram Webhook registered."
           else
-            echo "❌ Failed to register Telegram Webhook!"
+            echo "❌ Failed to register Telegram Webhook."
             exit 1
           fi
+
+      - name: Summary
+        run: |
+          echo "### Deployed" >> $GITHUB_STEP_SUMMARY
+          echo "- App: https://${PROJECT_NAME}.pages.dev" >> $GITHUB_STEP_SUMMARY
+          echo "- Telegram bot: $([ -n "${TELEGRAM_BOT_TOKEN}" ] && echo enabled || echo disabled)" >> $GITHUB_STEP_SUMMARY
